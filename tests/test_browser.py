@@ -10,10 +10,11 @@ from app.browser import (
     _collect_safe_diagnostic,
     _normalize_cookies,
     _safe_url,
+    _wait_for_conversations_ready,
     open_private_messages,
 )
 from app.config import ConfigError
-from app.selectors import DOUYIN_CHAT_URL, LOGIN_REQUIRED_MARKERS, RISK_MARKERS
+from app.selectors import CONVERSATION_ITEMS, DOUYIN_CHAT_URL, LOGIN_REQUIRED_MARKERS, RISK_MARKERS
 
 
 @pytest.mark.asyncio
@@ -234,3 +235,55 @@ def test_ignores_cookie_editor_empty_name_artifact() -> None:
 def test_rejects_cookie_without_domain() -> None:
     with pytest.raises(ConfigError, match="缺少有效的 domain"):
         _normalize_cookies([{"name": "UIFID", "value": "token"}])
+
+
+@pytest.mark.asyncio
+async def test_wait_for_conversations_ready_returns_true_when_visible() -> None:
+    page = MagicMock()
+    first = MagicMock()
+    first.wait_for = AsyncMock()
+    locator = MagicMock()
+    locator.first = first
+    page.locator.return_value = locator
+
+    assert await _wait_for_conversations_ready(page, timeout_ms=5_000) is True
+    page.locator.assert_called_once_with(", ".join(CONVERSATION_ITEMS))
+    first.wait_for.assert_awaited_once_with(state="visible", timeout=5_000)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_conversations_ready_warns_and_returns_false_on_timeout(caplog) -> None:
+    page = MagicMock()
+    first = MagicMock()
+    first.wait_for = AsyncMock(side_effect=TimeoutError("timeout"))
+    locator = MagicMock()
+    locator.first = first
+    page.locator.return_value = locator
+
+    with caplog.at_level(logging.WARNING, logger="douyin_sender"):
+        assert await _wait_for_conversations_ready(page, timeout_ms=1_000) is False
+
+    assert "等待左侧会话列表就绪超时" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_open_private_messages_waits_for_conversations_before_settle() -> None:
+    page = MagicMock()
+    page.goto = AsyncMock()
+    order: list[str] = []
+
+    async def fake_wait_conversations(_page, timeout_ms=20_000):
+        order.append("conversations")
+        return True
+
+    async def fake_wait_timeout(ms: int):
+        order.append(f"timeout:{ms}")
+
+    page.wait_for_timeout = AsyncMock(side_effect=fake_wait_timeout)
+
+    with patch("app.browser._any_visible", new=AsyncMock(side_effect=[False, False])):
+        with patch("app.browser._first_visible_selector", new=AsyncMock(return_value='input[placeholder*="搜索"]')):
+            with patch("app.browser._wait_for_conversations_ready", new=fake_wait_conversations):
+                await open_private_messages(page)
+
+    assert order == ["conversations", "timeout:3000"]
