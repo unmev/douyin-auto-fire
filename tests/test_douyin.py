@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.douyin import DouyinChat, PageOperationError
-from app.selectors import CHAT_PANEL_MARKERS, MESSAGE_INPUTS
+from app.selectors import CHAT_PANEL_MARKERS, MESSAGE_INPUTS, SEARCH_CANCEL_BUTTONS
 
 
 @pytest.mark.asyncio
@@ -23,6 +23,70 @@ async def test_search_failure_raises_without_page_text_or_real_name(monkeypatch)
     message = str(exc_info.value)
     assert "当前页面文字" not in message
     assert "张三" not in message
+
+
+@pytest.mark.asyncio
+async def test_open_target_once_resets_stale_search_panel_before_filling(monkeypatch) -> None:
+    page = MagicMock()
+    page.wait_for_timeout = AsyncMock()
+    actions: list[str] = []
+
+    cancel_button = MagicMock()
+    cancel_button.count = AsyncMock(return_value=1)
+    cancel_button.is_visible = AsyncMock(return_value=True)
+    cancel_button.click = AsyncMock(side_effect=lambda: actions.append("cancel"))
+    cancel_group = MagicMock()
+    cancel_group.first = cancel_button
+
+    empty_group = _locator_group([])
+    page.locator.side_effect = lambda selector: cancel_group if selector == SEARCH_CANCEL_BUTTONS[0] else empty_group
+
+    search = MagicMock()
+    search.click = AsyncMock(side_effect=lambda: actions.append("search_click"))
+    search.fill = AsyncMock(side_effect=lambda val: actions.append(f"fill:{val}"))
+    monkeypatch.setattr("app.douyin.first_visible", AsyncMock(return_value=search))
+
+    result = MagicMock()
+    result.click = AsyncMock(side_effect=lambda force=True: actions.append("result_click"))
+
+    chat = DouyinChat(page)
+    chat._search_result = AsyncMock(return_value=result)
+    chat._confirm_opened = AsyncMock(side_effect=lambda _name: actions.append("confirmed"))
+
+    await chat._open_target_once("好友A")
+
+    assert actions == [
+        "cancel",
+        "search_click",
+        "fill:",
+        "fill:好友A",
+        "result_click",
+        "confirmed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_open_target_once_polls_until_search_result_appears(monkeypatch) -> None:
+    page = MagicMock()
+    page.wait_for_timeout = AsyncMock()
+    page.locator.return_value = _locator_group([])
+
+    search = MagicMock()
+    search.click = AsyncMock()
+    search.fill = AsyncMock()
+    monkeypatch.setattr("app.douyin.first_visible", AsyncMock(return_value=search))
+
+    result = MagicMock()
+    result.click = AsyncMock()
+
+    chat = DouyinChat(page, search_timeout_ms=1_200)
+    chat._search_result = AsyncMock(side_effect=[None, None, result])
+    chat._confirm_opened = AsyncMock()
+
+    await chat._open_target_once("好友A")
+
+    assert chat._search_result.await_count == 3
+    result.click.assert_awaited_once_with(force=True)
 
 
 def _locator_group(items: list[MagicMock]) -> MagicMock:

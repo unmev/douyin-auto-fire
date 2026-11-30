@@ -13,6 +13,7 @@ from playwright.async_api import Browser, BrowserContext, Page, Playwright, asyn
 from app.config import ConfigError, parse_auth_json
 from app.models import Settings
 from app.selectors import (
+    CONVERSATION_ITEMS,
     DOUYIN_CHAT_URL,
     LOGIN_MARKERS,
     LOGIN_REQUIRED_MARKERS,
@@ -40,6 +41,7 @@ class SearchBoxNotReadyError(RuntimeError):
 # 单轮等待窗口。这里做有限次数重试，并在需要时 reload，避免把慢渲染误判为认证失效。
 SEARCH_BOX_RETRIES = 3
 _SEARCH_RETRY_DELAY_MS = 1_500
+CONVERSATION_READY_TIMEOUT_MS = 20_000
 
 
 # Collects only safe, whitelisted attributes. It deliberately reads no
@@ -136,6 +138,7 @@ async def open_private_messages(page: Page, timeout_ms: int = 15_000) -> None:
         matched = await _first_visible_selector(page, SEARCH_INPUTS, timeout_ms)
         if matched is not None:
             LOGGER.info("检测到好友搜索框: selector=%s, 第 %d 次尝试", matched, attempt)
+            await _wait_for_conversations_ready(page)
             await page.wait_for_timeout(3_000)
             return
         # The search box is missing; a freshly shown login prompt may only have
@@ -163,6 +166,21 @@ async def open_private_messages(page: Page, timeout_ms: int = 15_000) -> None:
     diagnostic = await _collect_safe_diagnostic(page, LOGIN_REQUIRED_MARKERS, RISK_MARKERS)
     LOGGER.error("多次重试后仍未检测到好友搜索框，页面安全诊断:\n%s", diagnostic)
     raise SearchBoxNotReadyError(f"私信页面已打开，但搜索框在 {SEARCH_BOX_RETRIES} 次重试后仍未就绪")
+
+
+async def _wait_for_conversations_ready(page: Page, timeout_ms: int = CONVERSATION_READY_TIMEOUT_MS) -> bool:
+    """等待左侧会话列表至少渲染出一条会话，确保 imsdk-sqlite 首轮同步已完成。
+
+    新号或确实无任何会话的账号在超时后仅记日志并继续，不中断主流程。
+    """
+    selector = ", ".join(CONVERSATION_ITEMS)
+    try:
+        await page.locator(selector).first.wait_for(state="visible", timeout=timeout_ms)
+        LOGGER.info("检测到左侧会话列表已就绪")
+        return True
+    except Exception:
+        LOGGER.warning("等待左侧会话列表就绪超时（%dms），将继续尝试搜索好友", timeout_ms)
+        return False
 
 
 async def save_trace(session: BrowserSession, path: Path) -> None:

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 
 from playwright.async_api import Locator, Page
 
-from app.selectors import CHAT_PANEL_MARKERS, MESSAGE_INPUTS, SEARCH_INPUTS
+from app.selectors import (
+    CHAT_PANEL_MARKERS,
+    CONVERSATION_ITEMS,
+    MESSAGE_INPUTS,
+    SEARCH_CANCEL_BUTTONS,
+    SEARCH_INPUTS,
+)
 
 
 class PageOperationError(RuntimeError):
@@ -13,6 +20,9 @@ class PageOperationError(RuntimeError):
 
 
 RETRY_DELAY_MS = 3_000
+SEARCH_INITIAL_WAIT_MS = 500
+SEARCH_RESULT_TIMEOUT_MS = 4_000
+SEARCH_POLL_INTERVAL_MS = 400
 
 
 class DouyinChat:
@@ -21,10 +31,12 @@ class DouyinChat:
         page: Page,
         timeout_ms: int = 15_000,
         confirm_timeout_ms: int = 15_000,
+        search_timeout_ms: int = SEARCH_RESULT_TIMEOUT_MS,
     ) -> None:
         self.page = page
         self.timeout_ms = timeout_ms
         self.confirm_timeout_ms = confirm_timeout_ms
+        self.search_timeout_ms = search_timeout_ms
 
     async def open_target(self, name: str, retries: int = 1) -> None:
         last_error: Exception | None = None
@@ -40,14 +52,40 @@ class DouyinChat:
             raise last_error
         raise PageOperationError("打开聊天失败")
 
+    async def _reset_search(self) -> None:
+        """退出可能残留的旧搜索态（如“未搜索到相关内容”面板），再开始新一次搜索。"""
+        for selector in SEARCH_CANCEL_BUTTONS:
+            button = self.page.locator(selector).first
+            try:
+                if await button.count() and await button.is_visible():
+                    await button.click()
+                    await self.page.wait_for_timeout(300)
+                    return
+            except Exception:
+                continue
+
+    async def _wait_for_search_result(self, name: str) -> Locator | None:
+        """轮询等待搜索结果出现，兼顾测试 mock 时钟与真实浏览器耗时上限。"""
+        await self.page.wait_for_timeout(SEARCH_INITIAL_WAIT_MS)
+        max_polls = max(1, math.ceil(self.search_timeout_ms / SEARCH_POLL_INTERVAL_MS))
+        deadline = asyncio.get_running_loop().time() + self.search_timeout_ms / 1000
+        for poll_index in range(max_polls):
+            result = await self._search_result(name)
+            if result is not None:
+                return result
+            if poll_index + 1 >= max_polls or asyncio.get_running_loop().time() >= deadline:
+                break
+            await self.page.wait_for_timeout(SEARCH_POLL_INTERVAL_MS)
+        return None
+
     async def _open_target_once(self, name: str) -> None:
+        await self._reset_search()
         search = await first_visible(self.page, SEARCH_INPUTS, self.timeout_ms)
         await search.click()
         await search.fill("")
         await search.fill(name)
-        await self.page.wait_for_timeout(1_500)
 
-        result = await self._search_result(name)
+        result = await self._wait_for_search_result(name)
         if result is None:
             raise PageOperationError("搜索不到目标好友")
         await result.click(force=True)
@@ -106,12 +144,7 @@ class DouyinChat:
 
         # The nickname node can be hidden while its conversation row is visible.
         # Locate and click the complete row instead of relying on text visibility.
-        row_selectors = (
-            '[data-e2e="conversation-item"]',
-            '[class*="conversationConversationItem"]',
-            '[class*="conversation-item"]',
-            '[class*="ConversationItem"]',
-        )
+        row_selectors = CONVERSATION_ITEMS
         title_selectors = (
             '[class*="conversationConversationItemtitle"]',
             '[class*="ConversationItemtitle"]',
