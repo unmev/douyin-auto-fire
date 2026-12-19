@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.browser import AuthenticationError
+from app.douyin import PageOperationError
 from app.models import Message, Settings, Target, TaskConfig
 import app.main as main_module
 
@@ -149,3 +150,20 @@ async def test_waits_between_consecutive_messages_for_same_friend(monkeypatch, t
     assert await main_module.run() == 0
     assert send_message.await_count == 2
     assert sleeps == [0.5]
+
+
+@pytest.mark.asyncio
+async def test_open_target_with_retry_retries_search_not_found(monkeypatch) -> None:
+    chat = MagicMock()
+    chat.open_target = AsyncMock(side_effect=[PageOperationError("搜索不到目标好友"), None])
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("asyncio.sleep", fake_sleep)
+
+    await main_module._open_target_with_retry(chat, "好友01", max_retries=1)
+
+    assert chat.open_target.await_count == 2
+    assert len(sleeps) == 1

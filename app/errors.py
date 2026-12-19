@@ -69,24 +69,28 @@ def classify_error(exc: Exception) -> ErrorCategory:
     if isinstance(exc, ConfigError):
         return ErrorCategory.PERMANENT
 
+    # 搜索框未就绪 - 慢渲染，可重试
+    if isinstance(exc, SearchBoxNotReadyError):
+        return ErrorCategory.TRANSIENT
+
     error_msg = str(exc).lower()
 
-    # 好友不存在 - 永久性错误
+    # 页面搜索/元素定位问题 - 可能是 IM 本地库未同步完成或 DOM 渲染慢，允许按配置有限重试
     if any(keyword in error_msg for keyword in [
-        "找不到", "不存在", "搜索不到", "未找到",
-        "not found", "does not exist"
+        "搜索不到", "找不到页面元素", "无法确认", "element not found",
+        "timeout", "locator", "selector"
+    ]):
+        return ErrorCategory.TRANSIENT
+
+    # 明确的永久性错误
+    if any(keyword in error_msg for keyword in [
+        "不存在", "未找到", "not found", "does not exist",
+        "没有原生表情映射", "缺少文件路径", "不支持的消息类型"
     ]):
         return ErrorCategory.PERMANENT
 
-    # 页面元素定位问题 - 可能是DOM变化或渲染慢
-    if isinstance(exc, PageOperationError) or any(keyword in error_msg for keyword in [
-        "找不到页面元素", "无法确认", "element not found",
-        "timeout", "locator", "selector"
-    ]):
-        # 搜索框未就绪是渲染慢，可以重试
-        if isinstance(exc, SearchBoxNotReadyError):
-            return ErrorCategory.TRANSIENT
-        # 其他页面操作错误，可能是DOM变化，少量重试
+    # 其他页面操作错误 - 允许少量重试
+    if isinstance(exc, PageOperationError):
         return ErrorCategory.TRANSIENT
 
     # 网络相关错误 - 临时性错误

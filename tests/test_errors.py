@@ -34,9 +34,14 @@ class TestErrorClassification:
         assert classify_error(exc) == ErrorCategory.PERMANENT
 
     def test_friend_not_found(self):
-        """好友不存在应该归类为 PERMANENT。"""
+        """冷启动或渲染慢导致的搜索不到目标好友应归类为 TRANSIENT（可按配置重试）。"""
         exc = PageOperationError("搜索不到目标好友")
-        assert classify_error(exc) == ErrorCategory.PERMANENT
+        assert classify_error(exc) == ErrorCategory.TRANSIENT
+
+    def test_element_not_found_is_transient(self):
+        """页面元素定位超时/找不到页面元素应归类为 TRANSIENT，不被永久关键词吞掉。"""
+        exc = PageOperationError("找不到页面元素，已尝试: input")
+        assert classify_error(exc) == ErrorCategory.TRANSIENT
 
     def test_search_box_not_ready(self):
         """搜索框未就绪应该归类为 TRANSIENT（可重试）。"""
@@ -92,12 +97,12 @@ class TestRetryStrategy:
         exc = Exception("network timeout")
         strategy = get_retry_strategy(exc)
         assert strategy.max_retries > 0
+        assert get_retry_strategy(PageOperationError("搜索不到目标好友")).max_retries > 0
 
     def test_permanent_error_strategy(self):
         """永久性错误不应该重试。"""
-        exc = PageOperationError("搜索不到目标好友")
-        strategy = get_retry_strategy(exc)
-        assert strategy.max_retries == 0
+        assert get_retry_strategy(ConfigError("配置错误")).max_retries == 0
+        assert get_retry_strategy(PageOperationError("没有原生表情映射: 比心")).max_retries == 0
 
     def test_authentication_error_strategy(self):
         """认证失效不应该重试。"""

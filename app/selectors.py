@@ -23,6 +23,17 @@ SEARCH_INPUTS = (
     'input[aria-label*="搜索"]',
     '[role="textbox"][aria-label*="搜索"]',
 )
+CONVERSATION_ITEMS = (
+    '[data-e2e="conversation-item"]',
+    '[class*="conversationConversationItem"]',
+    '[class*="conversation-item"]',
+    '[class*="ConversationItem"]',
+)
+SEARCH_CANCEL_BUTTONS = (
+    '[class*="SearchInputsearch_cancel"]',
+    '[class*="search_cancel"]',
+    'button:has-text("取消")',
+)
 CHAT_PANEL_MARKERS = (
     '[class*="RightPanelHeader"]',
     '[class*="chatHeader"]',
